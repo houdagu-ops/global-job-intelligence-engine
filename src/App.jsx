@@ -16,8 +16,6 @@ const initial = {
   salary: ""
 };
 
-const SOURCES = ["Remotive", "Arbeitnow", "Jobicy"];
-
 const rolePattern =
   /\b(product manager|product owner|technical product owner|senior product manager|junior product manager|associate product manager|lead product manager|principal product manager|product director|head of product|chief product officer|cpo|vp of product|vp product)\b/i;
 
@@ -38,17 +36,48 @@ const asia = [
   "saudi arabia", "qatar", "israel", "turkey"
 ];
 
+// Convertit les dates ISO, timestamps en secondes ou millisecondes.
+function parseJobDate(value) {
+  if (value === null || value === undefined || value === "") return "";
+
+  let timestamp;
+
+  if (typeof value === "number" || /^\d+$/.test(String(value).trim())) {
+    const number = Number(value);
+    timestamp = number < 100000000000 ? number * 1000 : number;
+  } else {
+    timestamp = Date.parse(value);
+  }
+
+  if (!Number.isFinite(timestamp)) return "";
+
+  const date = new Date(timestamp);
+
+  // Évite les dates manifestement aberrantes, notamment janvier 1970.
+  if (date.getFullYear() < 2000 || date.getFullYear() > 2100) return "";
+
+  return date.toISOString();
+}
+
+function toBoolean(value) {
+  if (value === true || value === 1) return true;
+  if (typeof value === "string") {
+    return ["true", "yes", "1", "remote"].includes(value.toLowerCase());
+  }
+  return false;
+}
+
 function normalize(job) {
   return {
-    id: job.id || job.url,
+    id: String(job.id || job.url || `${job.company}-${job.title}`),
     title: job.title || "Untitled role",
     company: job.company || "Company not specified",
     location: job.location || "Location not specified",
-    url: job.url,
-    date: job.date || "",
-    type: job.type || "Not specified",
-    remote: job.remote || false,
-    source: job.source,
+    url: job.url || "",
+    date: parseJobDate(job.date),
+    type: Array.isArray(job.type) ? job.type.join(", ") : (job.type || "Not specified"),
+    remote: toBoolean(job.remote),
+    source: job.source || "Unknown",
     description: job.description || ""
   };
 }
@@ -57,40 +86,85 @@ function isProductRole(job) {
   return rolePattern.test(job.title);
 }
 
+// Tous les mots saisis doivent être présents dans le titre ou la description.
+function matchesKeywords(job, query) {
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+
+  const content = `${job.title} ${job.description}`.toLowerCase();
+  return words.every(word => content.includes(word));
+}
+
+function matchesSeniority(job, level) {
+  if (level === "Any seniority") return true;
+
+  const title = job.title.toLowerCase();
+
+  const patterns = {
+    "Entry level": /\b(junior|entry.level|associate|graduate)\b/,
+    "Mid-level": /\b(mid|middle|intermediate)\b/,
+    "Senior": /\b(senior|sr\.?)\b/,
+    "Lead": /\b(lead|principal)\b/,
+    "Director": /\b(director|head of product)\b/,
+    "VP": /\b(vp|vice president)\b/,
+    "C-level": /\b(chief|cpo|cxo)\b/
+  };
+
+  return patterns[level] ? patterns[level].test(title) : true;
+}
+
 function isRecent(date, range) {
-  if (range === "Any time" || !date) return true;
+  if (range === "Any time") return true;
+  if (!date) return false;
+
+  const timestamp = new Date(date).getTime();
+  if (!Number.isFinite(timestamp)) return false;
+
+  const age = Date.now() - timestamp;
   const days = range === "Past 24 hours" ? 1 :
     range === "Past 7 days" ? 7 : 30;
-  const timestamp = new Date(date).getTime();
-  return !Number.isNaN(timestamp) &&
-    Date.now() - timestamp <= days * 86400000;
+
+  return age >= -86400000 && age <= days * 86400000;
 }
 
 function isRegionMatch(job, region) {
   if (region === "Worldwide") return true;
+
   const place = job.location.toLowerCase();
+
   if (place === "location not specified") return false;
-  if (place.includes("remote") && (place.includes("worldwide") || place.includes("anywhere"))) return true;
+
+  if (
+    place.includes("remote") &&
+    (place.includes("worldwide") || place.includes("anywhere"))
+  ) return true;
+
   if (region === "Europe") {
     return europe.some(country => place.includes(country));
   }
+
   if (region === "Asia") {
     return asia.some(country => place.includes(country));
   }
+
   return europe.some(c => place.includes(c)) ||
     asia.some(c => place.includes(c));
 }
 
 async function getRemotive() {
   const queries = ["product manager", "product owner"];
+
   const results = await Promise.all(
     queries.map(async query => {
       const response = await fetch(
         "https://remotive.com/api/remote-jobs?search=" +
         encodeURIComponent(query)
       );
+
       if (!response.ok) throw new Error("Remotive HTTP " + response.status);
+
       const data = await response.json();
+
       return (data.jobs || []).map(j => normalize({
         id: "remotive-" + j.id,
         title: j.title,
@@ -105,13 +179,19 @@ async function getRemotive() {
       }));
     })
   );
+
   return results.flat();
 }
 
 async function getArbeitnow() {
-  const response = await fetch("https://www.arbeitnow.com/api/job-board-api");
+  const response = await fetch(
+    "https://www.arbeitnow.com/api/job-board-api"
+  );
+
   if (!response.ok) throw new Error("Arbeitnow HTTP " + response.status);
+
   const data = await response.json();
+
   return (data.data || []).map(j => normalize({
     id: "arbeitnow-" + (j.slug || j.url),
     title: j.title,
@@ -119,7 +199,7 @@ async function getArbeitnow() {
     location: j.location,
     url: j.url,
     date: j.created_at,
-    type: (j.job_types || []).join(", "),
+    type: j.job_types || [],
     remote: j.remote,
     source: "Arbeitnow",
     description: j.description
@@ -130,8 +210,11 @@ async function getJobicy() {
   const response = await fetch(
     "https://jobicy.com/api/v2/remote-jobs?count=50&tag=product-management"
   );
+
   if (!response.ok) throw new Error("Jobicy HTTP " + response.status);
+
   const data = await response.json();
+
   return (data.jobs || []).map(j => normalize({
     id: "jobicy-" + j.id,
     title: j.jobTitle,
@@ -139,7 +222,7 @@ async function getJobicy() {
     location: j.jobGeo,
     url: j.url,
     date: j.pubDate,
-    type: (j.jobType || []).join(", "),
+    type: j.jobType || [],
     remote: true,
     source: "Jobicy",
     description: j.jobDescription
@@ -170,6 +253,7 @@ export default function App() {
 
   const runSearch = async e => {
     e.preventDefault();
+
     setLoading(true);
     setSearched(true);
     setError("");
@@ -183,6 +267,7 @@ export default function App() {
     };
 
     const enabled = Object.keys(tasks).filter(name => sources[name]);
+
     if (!enabled.length) {
       setError("Select at least one job source.");
       setLoading(false);
@@ -198,19 +283,23 @@ export default function App() {
 
     results.forEach((result, index) => {
       const name = enabled[index];
+
       if (result.status === "fulfilled") {
         collected = collected.concat(result.value);
-        statuses[name] = "Connected";
+        statuses[name] = `Connected · ${result.value.length} offers received`;
       } else {
-        statuses[name] = "Unavailable: " + result.reason.message;
+        statuses[name] = "Unavailable: " +
+          (result.reason?.message || "Unknown error");
       }
     });
 
     const unique = new Map();
+
     collected.filter(isProductRole).forEach(job => {
       const key = (
         job.company + "|" + job.title + "|" + job.location
       ).toLowerCase().replace(/\s+/g, " ").trim();
+
       if (!unique.has(key)) unique.set(key, job);
     });
 
@@ -227,17 +316,23 @@ export default function App() {
     if (!isRegionMatch(job, filters.location)) return false;
 
     if (filters.workMode === "Remote" && !job.remote) return false;
-    if (filters.workMode === "On-site" && job.remote) return false;
+
+    if (filters.workMode === "On-site" &&
+      (job.remote || /remote/i.test(job.location))) return false;
+
     if (filters.workMode === "Hybrid" &&
       !/hybrid/i.test(job.location + " " + job.description)) return false;
 
     if (!isRecent(job.date, filters.date)) return false;
 
     if (filters.contract !== "Any contract" &&
-      !job.type.toLowerCase().includes(filters.contract.toLowerCase())) return false;
+      !job.type.toLowerCase().includes(filters.contract.toLowerCase())) {
+      return false;
+    }
 
-    if (filters.keywords.trim() &&
-      !rolePattern.test(job.title + " " + filters.keywords)) return false;
+    if (!matchesKeywords(job, filters.keywords)) return false;
+
+    if (!matchesSeniority(job, filters.seniority)) return false;
 
     return true;
   });
@@ -409,13 +504,13 @@ export default function App() {
             <div className="empty">
               <div className="empty-icon"><BriefcaseBusiness size={22}/></div>
               <h3>Your product career search starts here.</h3>
-              <p>Search the connected sources to retrieve real vacancies. No fabricated listings.</p>
+              <p>Search the connected sources to retrieve real vacancies. No sample jobs are displayed.</p>
               <div className="empty-note"><ShieldCheck size={15}/> Original application links · No sample jobs</div>
             </div>
           )}
         </section>
 
-        <footer>PRODUCT JOBS INTELLIGENCE ENGINE <span>LIVE SOURCES · BUILD 02</span></footer>
+        <footer>PRODUCT JOBS INTELLIGENCE ENGINE <span>LIVE SOURCES · BUILD 03</span></footer>
       </main>
     </div>
   );

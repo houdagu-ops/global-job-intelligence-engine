@@ -1,521 +1,604 @@
 
 import React, { useMemo, useState } from "react";
-import {
-  Search, Globe2, SlidersHorizontal, Bookmark, Clock3,
-  Sparkles, BriefcaseBusiness, MapPin, ArrowUpRight,
-  Settings2, ShieldCheck, ChevronDown, RefreshCw
-} from "lucide-react";
 
-const initial = {
-  keywords: "Product Manager",
-  location: "Europe + Asia",
-  workMode: "Any arrangement",
-  seniority: "Any seniority",
-  date: "Any time",
-  contract: "Any contract",
-  salary: ""
-};
+const SOURCES = ["Remotive", "Arbeitnow", "Jobicy"];
 
-const rolePattern =
-  /\b(product manager|product owner|technical product owner|senior product manager|junior product manager|associate product manager|lead product manager|principal product manager|product director|head of product|chief product officer|cpo|vp of product|vp product)\b/i;
+const ROLE_PATTERN =
+  /\b(product manager|product owner|technical product owner|technical product manager|associate product manager|junior product manager|senior product manager|lead product manager|principal product manager|group product manager|product director|head of product|chief product officer|cpo)\b/i;
 
-const europe = [
-  "europe", "france", "germany", "spain", "italy", "portugal",
-  "netherlands", "belgium", "switzerland", "austria", "ireland",
-  "united kingdom", "uk", "poland", "sweden", "norway", "denmark",
-  "finland", "greece", "romania", "czech", "hungary", "ukraine",
-  "bulgaria", "croatia", "serbia", "slovakia", "slovenia",
-  "estonia", "latvia", "lithuania", "luxembourg", "iceland"
-];
+function clean(value = "") {
+  return String(value)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
 
-const asia = [
-  "asia", "singapore", "india", "japan", "china", "south korea",
-  "korea", "hong kong", "taiwan", "thailand", "vietnam",
-  "indonesia", "malaysia", "philippines", "pakistan",
-  "bangladesh", "sri lanka", "nepal", "uae", "united arab emirates",
-  "saudi arabia", "qatar", "israel", "turkey"
-];
+function parseDate(value) {
+  if (!value) return null;
 
-// Convertit les dates ISO, timestamps en secondes ou millisecondes.
-function parseJobDate(value) {
-  if (value === null || value === undefined || value === "") return "";
+  if (typeof value === "number") {
+    const timestamp = value < 1000000000000 ? value * 1000 : value;
+    const date = new Date(timestamp);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
 
-  let timestamp;
-
-  if (typeof value === "number" || /^\d+$/.test(String(value).trim())) {
+  if (/^\d{10,13}$/.test(String(value))) {
     const number = Number(value);
-    timestamp = number < 100000000000 ? number * 1000 : number;
-  } else {
-    timestamp = Date.parse(value);
+    return parseDate(number);
   }
 
-  if (!Number.isFinite(timestamp)) return "";
-
-  const date = new Date(timestamp);
-
-  // Évite les dates manifestement aberrantes, notamment janvier 1970.
-  if (date.getFullYear() < 2000 || date.getFullYear() > 2100) return "";
-
-  return date.toISOString();
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function toBoolean(value) {
-  if (value === true || value === 1) return true;
-  if (typeof value === "string") {
-    return ["true", "yes", "1", "remote"].includes(value.toLowerCase());
-  }
-  return false;
+function formatDate(value) {
+  const date = parseDate(value);
+  return date ? date.toLocaleDateString("fr-FR") : "Date non précisée";
 }
 
-function normalize(job) {
+function normalizeJob(job, source) {
+  const title =
+    job.title ||
+    job.position ||
+    job.job_title ||
+    "";
+
+  const company =
+    job.company_name ||
+    job.company ||
+    job.companyName ||
+    "Entreprise non précisée";
+
+  const location =
+    job.candidate_required_location ||
+    job.location ||
+    job.city ||
+    job.country ||
+    "Lieu non précisé";
+
+  const url =
+    job.url ||
+    job.job_url ||
+    job.apply_url ||
+    job.link ||
+    "";
+
+  const date =
+    job.publication_date ||
+    job.created_at ||
+    job.date ||
+    job.pubDate ||
+    null;
+
+  const description =
+    job.description ||
+    job.job_description ||
+    "";
+
+  const remote =
+    job.remote === true ||
+    job.remote === "true" ||
+    job.remote === 1 ||
+    /remote|work from home|télétravail/i.test(
+      `${location} ${job.job_type || ""}`
+    );
+
   return {
-    id: String(job.id || job.url || `${job.company}-${job.title}`),
-    title: job.title || "Untitled role",
-    company: job.company || "Company not specified",
-    location: job.location || "Location not specified",
-    url: job.url || "",
-    date: parseJobDate(job.date),
-    type: Array.isArray(job.type) ? job.type.join(", ") : (job.type || "Not specified"),
-    remote: toBoolean(job.remote),
-    source: job.source || "Unknown",
-    description: job.description || ""
+    id: `${source}-${url || company + title}`,
+    title: String(title).trim(),
+    company: String(company).trim(),
+    location: String(location).trim(),
+    url,
+    date,
+    description: String(description).replace(/<[^>]*>/g, " "),
+    remote,
+    contract: job.job_type || job.contract_type || "Non précisé",
+    source
   };
 }
 
 function isProductRole(job) {
-  return rolePattern.test(job.title);
+  return ROLE_PATTERN.test(job.title);
 }
 
-// Tous les mots saisis doivent être présents dans le titre ou la description.
-function matchesKeywords(job, query) {
-  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
+function matchesQuery(job, query) {
+  const q = clean(query);
+  if (!q) return true;
 
-  const content = `${job.title} ${job.description}`.toLowerCase();
-  return words.every(word => content.includes(word));
+  // Recherche volontairement limitée au titre :
+  // une mention dans la description ne suffit pas.
+  return clean(job.title).includes(q);
 }
 
-function matchesSeniority(job, level) {
-  if (level === "Any seniority") return true;
+function getSeniority(title) {
+  const t = clean(title);
 
-  const title = job.title.toLowerCase();
+  if (/\b(chief|cpo|head|director)\b/.test(t)) return "Direction";
+  if (/\b(principal|lead|staff|group)\b/.test(t)) return "Leadership";
+  if (/\b(senior|sr)\b/.test(t)) return "Senior";
+  if (/\b(junior|associate|assistant|entry level)\b/.test(t)) return "Junior";
 
-  const patterns = {
-    "Entry level": /\b(junior|entry.level|associate|graduate)\b/,
-    "Mid-level": /\b(mid|middle|intermediate)\b/,
-    "Senior": /\b(senior|sr\.?)\b/,
-    "Lead": /\b(lead|principal)\b/,
-    "Director": /\b(director|head of product)\b/,
-    "VP": /\b(vp|vice president)\b/,
-    "C-level": /\b(chief|cpo|cxo)\b/
-  };
-
-  return patterns[level] ? patterns[level].test(title) : true;
+  return "Intermédiaire";
 }
 
-function isRecent(date, range) {
-  if (range === "Any time") return true;
-  if (!date) return false;
+function matchesRegion(location, region) {
+  if (region === "Toutes les régions") return true;
 
-  const timestamp = new Date(date).getTime();
-  if (!Number.isFinite(timestamp)) return false;
+  const text = clean(location);
 
-  const age = Date.now() - timestamp;
-  const days = range === "Past 24 hours" ? 1 :
-    range === "Past 7 days" ? 7 : 30;
+  if (/worldwide|anywhere|global|europe or asia/.test(text)) return true;
 
-  return age >= -86400000 && age <= days * 86400000;
-}
+  const europe = [
+    "europe", "france", "germany", "allemagne", "spain", "espagne",
+    "italy", "italie", "portugal", "netherlands", "pays bas",
+    "belgium", "belgique", "switzerland", "suisse", "united kingdom",
+    "uk", "ireland", "irlande", "poland", "pologne", "sweden",
+    "suede", "norway", "danemark", "denmark", "finland", "austria",
+    "autriche", "greece", "grece", "romania", "roumanie",
+    "czech", "hungary", "ukraine", "serbia", "croatia", "estonia"
+  ];
 
-function isRegionMatch(job, region) {
-  if (region === "Worldwide") return true;
-
-  const place = job.location.toLowerCase();
-
-  if (place === "location not specified") return false;
-
-  if (
-    place.includes("remote") &&
-    (place.includes("worldwide") || place.includes("anywhere"))
-  ) return true;
+  const asia = [
+    "asia", "singapore", "india", "inde", "japan", "japon",
+    "china", "chine", "hong kong", "south korea", "corée",
+    "taiwan", "thailand", "thailande", "vietnam", "indonesia",
+    "indonesie", "malaysia", "malaisie", "philippines",
+    "pakistan", "bangladesh", "uae", "dubai", "emirates",
+    "saudi", "israel", "turkey", "turquie"
+  ];
 
   if (region === "Europe") {
-    return europe.some(country => place.includes(country));
+    return europe.some(country => text.includes(clean(country)));
   }
 
-  if (region === "Asia") {
-    return asia.some(country => place.includes(country));
+  if (region === "Asie") {
+    return asia.some(country => text.includes(clean(country)));
   }
 
-  return europe.some(c => place.includes(c)) ||
-    asia.some(c => place.includes(c));
+  return true;
+}
+
+function matchesWorkMode(job, mode) {
+  if (mode === "Tous") return true;
+
+  const text = clean(`${job.location} ${job.description}`);
+
+  if (mode === "Remote") {
+    return job.remote || /\bremote|fully remote|work from home\b/.test(text);
+  }
+
+  if (mode === "Hybride") {
+    return /\bhybrid|hybride\b/.test(text);
+  }
+
+  if (mode === "Sur site") {
+    return !job.remote && !/\bhybrid|hybride\b/.test(text);
+  }
+
+  return true;
+}
+
+async function fetchJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Erreur HTTP ${response.status}`);
+  }
+  return response.json();
 }
 
 async function getRemotive() {
   const queries = ["product manager", "product owner"];
 
   const results = await Promise.all(
-    queries.map(async query => {
-      const response = await fetch(
-        "https://remotive.com/api/remote-jobs?search=" +
-        encodeURIComponent(query)
-      );
-
-      if (!response.ok) throw new Error("Remotive HTTP " + response.status);
-
-      const data = await response.json();
-
-      return (data.jobs || []).map(j => normalize({
-        id: "remotive-" + j.id,
-        title: j.title,
-        company: j.company_name,
-        location: j.candidate_required_location,
-        url: j.url,
-        date: j.publication_date,
-        type: j.job_type,
-        remote: true,
-        source: "Remotive",
-        description: j.description
-      }));
-    })
+    queries.map(query =>
+      fetchJSON(
+        `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(query)}`
+      )
+    )
   );
 
-  return results.flat();
+  return results.flatMap(data =>
+    (data.jobs || []).map(job => normalizeJob(job, "Remotive"))
+  );
 }
 
 async function getArbeitnow() {
-  const response = await fetch(
+  const data = await fetchJSON(
     "https://www.arbeitnow.com/api/job-board-api"
   );
 
-  if (!response.ok) throw new Error("Arbeitnow HTTP " + response.status);
-
-  const data = await response.json();
-
-  return (data.data || []).map(j => normalize({
-    id: "arbeitnow-" + (j.slug || j.url),
-    title: j.title,
-    company: j.company_name,
-    location: j.location,
-    url: j.url,
-    date: j.created_at,
-    type: j.job_types || [],
-    remote: j.remote,
-    source: "Arbeitnow",
-    description: j.description
-  }));
+  return (data.data || []).map(job =>
+    normalizeJob(job, "Arbeitnow")
+  );
 }
 
 async function getJobicy() {
-  const response = await fetch(
+  const data = await fetchJSON(
     "https://jobicy.com/api/v2/remote-jobs?count=50&tag=product-management"
   );
 
-  if (!response.ok) throw new Error("Jobicy HTTP " + response.status);
-
-  const data = await response.json();
-
-  return (data.jobs || []).map(j => normalize({
-    id: "jobicy-" + j.id,
-    title: j.jobTitle,
-    company: j.companyName,
-    location: j.jobGeo,
-    url: j.url,
-    date: j.pubDate,
-    type: j.jobType || [],
-    remote: true,
-    source: "Jobicy",
-    description: j.jobDescription
-  }));
+  return (data.jobs || []).map(job =>
+    normalizeJob(job, "Jobicy")
+  );
 }
 
+const SOURCE_FUNCTIONS = {
+  Remotive: getRemotive,
+  Arbeitnow: getArbeitnow,
+  Jobicy: getJobicy
+};
+
 export default function App() {
-  const [filters, setFilters] = useState(initial);
-  const [saved, setSaved] = useState([]);
   const [jobs, setJobs] = useState([]);
-  const [searched, setSearched] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState("");
-  const [sourceStatus, setSourceStatus] = useState({});
-  const [sources, setSources] = useState({
-    Remotive: true,
-    Arbeitnow: true,
-    Jobicy: true
-  });
+  const [statuses, setStatuses] = useState({});
+  const [favorites, setFavorites] = useState([]);
 
-  const update = (key, value) =>
-    setFilters(v => ({ ...v, [key]: value }));
+  const [query, setQuery] = useState("Product Manager");
+  const [region, setRegion] = useState("Europe");
+  const [mode, setMode] = useState("Tous");
+  const [seniority, setSeniority] = useState("Tous");
+  const [dateRange, setDateRange] = useState("Toutes les dates");
+  const [sourceSelection, setSourceSelection] = useState(SOURCES);
 
-  const activeCount = useMemo(
-    () => Object.entries(filters).filter(([k, v]) => v && v !== initial[k]).length,
-    [filters]
-  );
-
-  const runSearch = async e => {
-    e.preventDefault();
-
+  async function runSearch() {
     setLoading(true);
-    setSearched(true);
     setError("");
+    setHasSearched(true);
     setJobs([]);
-    setSourceStatus({});
+    setStatuses({});
 
-    const tasks = {
-      Remotive: getRemotive,
-      Arbeitnow: getArbeitnow,
-      Jobicy: getJobicy
-    };
+    const allJobs = [];
+    const newStatuses = {};
 
-    const enabled = Object.keys(tasks).filter(name => sources[name]);
+    await Promise.all(
+      sourceSelection.map(async source => {
+        try {
+          const results = await SOURCE_FUNCTIONS[source]();
+          const productJobs = results.filter(isProductRole);
 
-    if (!enabled.length) {
-      setError("Select at least one job source.");
-      setLoading(false);
-      return;
-    }
+          allJobs.push(...productJobs);
 
-    const results = await Promise.allSettled(
-      enabled.map(name => tasks[name]())
+          newStatuses[source] = {
+            status: "Connecté",
+            received: results.length,
+            relevant: productJobs.length
+          };
+        } catch (err) {
+          newStatuses[source] = {
+            status: "Erreur",
+            received: 0,
+            relevant: 0,
+            message: err.message
+          };
+        }
+      })
     );
 
-    let collected = [];
-    const statuses = {};
-
-    results.forEach((result, index) => {
-      const name = enabled[index];
-
-      if (result.status === "fulfilled") {
-        collected = collected.concat(result.value);
-        statuses[name] = `Connected · ${result.value.length} offers received`;
-      } else {
-        statuses[name] = "Unavailable: " +
-          (result.reason?.message || "Unknown error");
-      }
-    });
-
+    // Déduplication : même URL, ou même entreprise + titre.
     const unique = new Map();
 
-    collected.filter(isProductRole).forEach(job => {
-      const key = (
-        job.company + "|" + job.title + "|" + job.location
-      ).toLowerCase().replace(/\s+/g, " ").trim();
+    allJobs.forEach(job => {
+      const key = job.url
+        ? job.url.toLowerCase().replace(/\/$/, "")
+        : clean(`${job.company}-${job.title}-${job.location}`);
 
       if (!unique.has(key)) unique.set(key, job);
     });
 
-    setJobs([...unique.values()]);
-    setSourceStatus(statuses);
-    setLoading(false);
+    const finalJobs = [...unique.values()].sort((a, b) => {
+      const dateA = parseDate(a.date)?.getTime() || 0;
+      const dateB = parseDate(b.date)?.getTime() || 0;
+      return dateB - dateA;
+    });
 
-    if (!results.some(r => r.status === "fulfilled")) {
-      setError("No source could be reached. Check the connection or try again later.");
+    setJobs(finalJobs);
+    setStatuses(newStatuses);
+
+    if (finalJobs.length === 0) {
+      setError(
+        "Aucune offre Product Manager ou Product Owner trouvée dans les sources accessibles."
+      );
     }
+
+    setLoading(false);
+  }
+
+  const filteredJobs = useMemo(() => {
+    return jobs.filter(job => {
+      if (!matchesQuery(job, query)) return false;
+      if (!matchesRegion(job.location, region)) return false;
+      if (!matchesWorkMode(job, mode)) return false;
+
+      if (
+        seniority !== "Tous" &&
+        getSeniority(job.title) !== seniority
+      ) return false;
+
+      if (dateRange !== "Toutes les dates") {
+        const date = parseDate(job.date);
+        if (!date) return false;
+
+        const days = Number(dateRange);
+        const age = (Date.now() - date.getTime()) / 86400000;
+
+        if (age < 0 || age > days) return false;
+      }
+
+      return true;
+    });
+  }, [jobs, query, region, mode, seniority, dateRange]);
+
+  function toggleFavorite(id) {
+    setFavorites(current =>
+      current.includes(id)
+        ? current.filter(item => item !== id)
+        : [...current, id]
+    );
+  }
+
+  const styles = {
+    page: {
+      minHeight: "100vh",
+      background: "#f5f6fa",
+      color: "#182230",
+      fontFamily: "Arial, sans-serif",
+      padding: "28px",
+      boxSizing: "border-box"
+    },
+    panel: {
+      background: "#fff",
+      border: "1px solid #e3e7ed",
+      borderRadius: "12px",
+      padding: "20px",
+      marginBottom: "18px"
+    },
+    input: {
+      width: "100%",
+      boxSizing: "border-box",
+      padding: "11px",
+      border: "1px solid #ccd3dd",
+      borderRadius: "7px",
+      background: "#fff",
+      fontSize: "14px"
+    },
+    button: {
+      padding: "12px 20px",
+      border: 0,
+      borderRadius: "7px",
+      background: "#2457d6",
+      color: "#fff",
+      fontWeight: 700,
+      cursor: "pointer"
+    },
+    muted: { color: "#64748b", fontSize: "13px" }
   };
 
-  const filteredJobs = jobs.filter(job => {
-    if (!isRegionMatch(job, filters.location)) return false;
-
-    if (filters.workMode === "Remote" && !job.remote) return false;
-
-    if (filters.workMode === "On-site" &&
-      (job.remote || /remote/i.test(job.location))) return false;
-
-    if (filters.workMode === "Hybrid" &&
-      !/hybrid/i.test(job.location + " " + job.description)) return false;
-
-    if (!isRecent(job.date, filters.date)) return false;
-
-    if (filters.contract !== "Any contract" &&
-      !job.type.toLowerCase().includes(filters.contract.toLowerCase())) {
-      return false;
-    }
-
-    if (!matchesKeywords(job, filters.keywords)) return false;
-
-    if (!matchesSeniority(job, filters.seniority)) return false;
-
-    return true;
-  });
-
-  const toggleSave = job =>
-    setSaved(current =>
-      current.some(j => j.id === job.id)
-        ? current.filter(j => j.id !== job.id)
-        : [...current, job]
+  function field(label, value, setter, options) {
+    return (
+      <label style={{ display: "block", minWidth: "150px", flex: 1 }}>
+        <span style={{ display: "block", marginBottom: "7px", fontSize: "13px", fontWeight: 700 }}>
+          {label}
+        </span>
+        <select
+          style={styles.input}
+          value={value}
+          onChange={event => setter(event.target.value)}
+        >
+          {options.map(option => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
     );
+  }
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brandmark"><Globe2 size={19}/></div>
-          <div><b>PRODUCT JOBS</b><span>INTELLIGENCE ENGINE</span></div>
-        </div>
-
-        <div className="side-label">WORKSPACE</div>
-        <button className="nav active"><Search size={17}/> Job discovery</button>
-        <button className="nav" onClick={() => alert(saved.map(j => j.title).join("\n") || "No saved jobs yet.")}>
-          <Bookmark size={17}/> Saved jobs <span className="count">{saved.length}</span>
-        </button>
-        <button className="nav" onClick={() => alert("Search history is not available yet.")}>
-          <Clock3 size={17}/> Search history
-        </button>
-
-        <div className="side-label sources-label">LIVE DATA SOURCES</div>
-        {Object.entries(sources).map(([name, on]) => (
-          <label className="source" key={name}>
-            <span className={"dot " + (on ? "on" : "")}></span>
-            <span>{name}</span>
-            <input type="checkbox" checked={on}
-              onChange={e => setSources(s => ({ ...s, [name]: e.target.checked }))}/>
-          </label>
-        ))}
-
-        <div className="sidebar-bottom">
-          <div className="private">
-            <ShieldCheck size={16}/>
-            <div><b>Public demo</b><small>Real listings only</small></div>
+    <main style={styles.page}>
+      <div style={{ maxWidth: "1200px", margin: "0 auto" }}>
+        <header style={{ marginBottom: "24px" }}>
+          <div style={{ color: "#2457d6", fontWeight: 700, fontSize: "12px", letterSpacing: "2px" }}>
+            PRODUCT JOBS INTELLIGENCE
           </div>
-          <button className="nav" onClick={() => alert("Source status is shown after a search.")}>
-            <Settings2 size={17}/> Source status
-          </button>
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <div className="crumb">Workspace <span>/</span> Product jobs</div>
-          <div className="topright">
-            <span className="status"><i/> Live search</span>
-            <div className="avatar">PJ</div>
-          </div>
+          <h1 style={{ fontSize: "30px", margin: "8px 0" }}>
+            Product Jobs Finder
+          </h1>
+          <p style={styles.muted}>
+            Recherche d'offres Product Manager et Product Owner en Europe et en Asie.
+          </p>
         </header>
 
-        <section className="intro">
-          <div className="eyebrow"><Sparkles size={14}/> PRODUCT CAREER RADAR</div>
-          <h1>Find your next<br/><em>product opportunity.</em></h1>
-          <p>Search real Product Manager and Product Owner vacancies across Europe and Asia.</p>
-        </section>
+        <section style={styles.panel}>
+          <h2 style={{ fontSize: "18px", marginTop: 0 }}>Recherche</h2>
 
-        <form className="search-card" onSubmit={runSearch}>
-          <div className="search-heading">
-            <div><span className="section-kicker">01 / DISCOVER</span><h2>Build your search</h2></div>
-            <span className="world-pill"><Globe2 size={14}/> Europe + Asia</span>
+          <label style={{ display: "block", fontSize: "13px", fontWeight: 700 }}>
+            Intitulé exact à rechercher
+            <input
+              style={{ ...styles.input, marginTop: "7px" }}
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              placeholder="Ex. Product Manager, Product Owner, Senior Product Manager"
+            />
+          </label>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", marginTop: "17px" }}>
+            {field("Région", region, setRegion, [
+              { value: "Europe", label: "Europe" },
+              { value: "Asie", label: "Asie" },
+              { value: "Toutes les régions", label: "Europe + Asie + autres" }
+            ])}
+
+            {field("Mode de travail", mode, setMode, [
+              { value: "Tous", label: "Tous" },
+              { value: "Remote", label: "Remote" },
+              { value: "Hybride", label: "Hybride" },
+              { value: "Sur site", label: "Sur site" }
+            ])}
+
+            {field("Séniorité", seniority, setSeniority, [
+              { value: "Tous", label: "Tous les niveaux" },
+              { value: "Junior", label: "Junior / Associate" },
+              { value: "Intermédiaire", label: "Intermédiaire" },
+              { value: "Senior", label: "Senior" },
+              { value: "Leadership", label: "Lead / Principal" },
+              { value: "Direction", label: "Head / Director / CPO" }
+            ])}
+
+            {field("Date de publication", dateRange, setDateRange, [
+              { value: "Toutes les dates", label: "Toutes les dates" },
+              { value: "7", label: "7 derniers jours" },
+              { value: "30", label: "30 derniers jours" },
+              { value: "90", label: "90 derniers jours" }
+            ])}
           </div>
 
-          <label className="field-label">ROLE OR KEYWORDS</label>
-          <div className="keyword-wrap">
-            <Search size={18}/>
-            <input value={filters.keywords}
-              onChange={e => update("keywords", e.target.value)}
-              placeholder="Product Manager, Product Owner, CPO..."/>
-            <button className="clear" type="button" onClick={() => update("keywords", "")}>Clear</button>
-          </div>
-
-          <div className="filters">
-            <Field label="REGION">
-              <select value={filters.location} onChange={e => update("location", e.target.value)}>
-                {["Europe + Asia", "Europe", "Asia", "Worldwide"].map(x => <option key={x}>{x}</option>)}
-              </select>
-            </Field>
-            <Field label="WORK ARRANGEMENT">
-              <select value={filters.workMode} onChange={e => update("workMode", e.target.value)}>
-                {["Any arrangement", "Remote", "Hybrid", "On-site"].map(x => <option key={x}>{x}</option>)}
-              </select>
-            </Field>
-            <Field label="SENIORITY">
-              <select value={filters.seniority} onChange={e => update("seniority", e.target.value)}>
-                {["Any seniority", "Entry level", "Mid-level", "Senior", "Lead", "Director", "VP", "C-level"].map(x => <option key={x}>{x}</option>)}
-              </select>
-            </Field>
-            <Field label="POSTED">
-              <select value={filters.date} onChange={e => update("date", e.target.value)}>
-                {["Any time", "Past 24 hours", "Past 7 days", "Past 30 days"].map(x => <option key={x}>{x}</option>)}
-              </select>
-            </Field>
-            <Field label="CONTRACT">
-              <select value={filters.contract} onChange={e => update("contract", e.target.value)}>
-                {["Any contract", "Full-time", "Part-time", "Contract", "Freelance", "Internship"].map(x => <option key={x}>{x}</option>)}
-              </select>
-            </Field>
-          </div>
-
-          <div className="search-footer">
-            <span><SlidersHorizontal size={15}/> {activeCount} custom filters</span>
-            <button className="primary" type="submit" disabled={loading}>
-              {loading ? <><RefreshCw size={16}/> Searching...</> : <>Search opportunities <ArrowUpRight size={16}/></>}
-            </button>
-          </div>
-        </form>
-
-        <section className="results">
-          <div className="results-head">
-            <div>
-              <span className="section-kicker">02 / MATCHES</span>
-              <h2>{loading ? "Searching sources..." : `${filteredJobs.length} matching opportunities`}</h2>
-            </div>
-            <span className="sort">Real listings only <ChevronDown size={14}/></span>
-          </div>
-
-          {Object.entries(sourceStatus).length > 0 && (
-            <div className="empty-note" style={{marginBottom:16, display:"block"}}>
-              {Object.entries(sourceStatus).map(([name, status]) => (
-                <div key={name}>{name}: {status}</div>
+          <div style={{ marginTop: "18px" }}>
+            <strong style={{ fontSize: "13px" }}>Sources à interroger</strong>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "18px", marginTop: "10px" }}>
+              {SOURCES.map(source => (
+                <label key={source} style={{ fontSize: "14px" }}>
+                  <input
+                    type="checkbox"
+                    checked={sourceSelection.includes(source)}
+                    onChange={event => {
+                      setSourceSelection(current =>
+                        event.target.checked
+                          ? [...current, source]
+                          : current.filter(item => item !== source)
+                      );
+                    }}
+                  />{" "}
+                  {source}
+                </label>
               ))}
             </div>
-          )}
-
-          {error && <div className="empty"><p>{error}</p></div>}
-
-          {!loading && searched && filteredJobs.length === 0 && !error && (
-            <div className="empty">
-              <div className="empty-icon"><BriefcaseBusiness size={22}/></div>
-              <h3>No matching Product roles found</h3>
-              <p>Try Worldwide, select more sources, or broaden the date filter. No sample jobs are displayed.</p>
-            </div>
-          )}
-
-          <div style={{display:"grid", gap:14}}>
-            {filteredJobs.map(job => (
-              <article key={job.id} className="empty" style={{textAlign:"left", padding:22}}>
-                <div style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
-                  <div>
-                    <h3 style={{margin:"0 0 8px"}}>{job.title}</h3>
-                    <b>{job.company}</b>
-                  </div>
-                  <button className="clear" type="button" onClick={() => toggleSave(job)}>
-                    <Bookmark size={16}/> {saved.some(j => j.id === job.id) ? "Saved" : "Save"}
-                  </button>
-                </div>
-                <p style={{margin:"12px 0"}}>
-                  <MapPin size={14} style={{verticalAlign:"middle"}}/> {job.location}
-                  {" · "}{job.type}{" · "}{job.source}
-                  {job.date && " · " + new Date(job.date).toLocaleDateString()}
-                </p>
-                <a href={job.url} target="_blank" rel="noopener noreferrer"
-                  style={{display:"inline-flex",alignItems:"center",gap:6}}>
-                  View original offer <ArrowUpRight size={15}/>
-                </a>
-              </article>
-            ))}
           </div>
 
-          {!searched && (
-            <div className="empty">
-              <div className="empty-icon"><BriefcaseBusiness size={22}/></div>
-              <h3>Your product career search starts here.</h3>
-              <p>Search the connected sources to retrieve real vacancies. No sample jobs are displayed.</p>
-              <div className="empty-note"><ShieldCheck size={15}/> Original application links · No sample jobs</div>
-            </div>
-          )}
+          <button
+            style={{ ...styles.button, marginTop: "20px" }}
+            onClick={runSearch}
+            disabled={loading || sourceSelection.length === 0}
+          >
+            {loading ? "Recherche en cours..." : "Lancer la recherche"}
+          </button>
         </section>
 
-        <footer>PRODUCT JOBS INTELLIGENCE ENGINE <span>LIVE SOURCES · BUILD 03</span></footer>
-      </main>
-    </div>
-  );
-}
+        {Object.keys(statuses).length > 0 && (
+          <section style={styles.panel}>
+            <h2 style={{ fontSize: "17px", marginTop: 0 }}>État des sources</h2>
+            {Object.entries(statuses).map(([source, info]) => (
+              <div
+                key={source}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  borderTop: "1px solid #edf0f4",
+                  padding: "11px 0",
+                  fontSize: "13px"
+                }}
+              >
+                <strong>{source}</strong>
+                <span>{info.status}</span>
+                <span>{info.received} offres récupérées</span>
+                <span>{info.relevant} offres Product filtrées</span>
+                {info.message && <span>{info.message}</span>}
+              </div>
+            ))}
+          </section>
+        )}
 
-function Field({ label, children }) {
-  return <label className="field"><span className="field-label">{label}</span>{children}</label>;
+        {hasSearched && (
+          <section>
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", margin: "20px 0" }}>
+              <h2 style={{ fontSize: "20px", margin: 0 }}>
+                Résultats : {filteredJobs.length}
+              </h2>
+              <span style={styles.muted}>
+                {favorites.length} offre(s) en favoris
+              </span>
+            </div>
+
+            {error && jobs.length === 0 && (
+              <div style={styles.panel}>{error}</div>
+            )}
+
+            {filteredJobs.map(job => (
+              <article key={job.id} style={styles.panel}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
+                  <div>
+                    <h3 style={{ margin: "0 0 8px", fontSize: "18px" }}>
+                      {job.title}
+                    </h3>
+                    <strong>{job.company}</strong>
+                    <p style={{ ...styles.muted, margin: "7px 0" }}>
+                      {job.location} · {job.source}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => toggleFavorite(job.id)}
+                    title="Ajouter aux favoris"
+                    style={{
+                      border: "1px solid #dce2eb",
+                      borderRadius: "7px",
+                      background: "#fff",
+                      padding: "8px 12px",
+                      cursor: "pointer",
+                      height: "38px"
+                    }}
+                  >
+                    {favorites.includes(job.id) ? "★" : "☆"}
+                  </button>
+                </div>
+
+                <div style={{ ...styles.muted, margin: "10px 0" }}>
+                  Publié : {formatDate(job.date)} · {getSeniority(job.title)}
+                  {job.remote ? " · Remote" : ""}
+                </div>
+
+                {job.description && (
+                  <p style={{ fontSize: "13px", lineHeight: 1.5 }}>
+                    {job.description.slice(0, 350)}
+                    {job.description.length > 350 ? "…" : ""}
+                  </p>
+                )}
+
+                {job.url ? (
+                  <a
+                    href={job.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: "#2457d6", fontWeight: 700, fontSize: "14px" }}
+                  >
+                    Voir l'offre originale et postuler →
+                  </a>
+                ) : (
+                  <span style={styles.muted}>Lien de candidature indisponible</span>
+                )}
+              </article>
+            ))}
+
+            {jobs.length > 0 && filteredJobs.length === 0 && (
+              <div style={styles.panel}>
+                Aucune offre ne correspond à ces filtres. Essaie une autre région ou un autre intitulé.
+              </div>
+            )}
+          </section>
+        )}
+
+        <footer style={{ ...styles.muted, marginTop: "28px" }}>
+          Sources actuellement interrogées : Remotive, Arbeitnow et Jobicy.
+          Les résultats dépendent de leurs flux publics et de leur disponibilité.
+          Les autres plateformes ne sont pas encore connectées.
+        </footer>
+      </div>
+    </main>
+  );
 }

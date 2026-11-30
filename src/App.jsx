@@ -86,13 +86,17 @@ function isProductRole(job) {
   return rolePattern.test(job.title);
 }
 
-// Tous les mots saisis doivent être présents dans le titre ou la description.
+// Recherche uniquement dans le titre pour éviter les faux résultats.
 function matchesKeywords(job, query) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
 
-  const content = `${job.title} ${job.description}`.toLowerCase();
-  return words.every(word => content.includes(word));
+  const title = job.title
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  return words.every(word => title.includes(word));
 }
 
 function matchesSeniority(job, level) {
@@ -286,7 +290,9 @@ export default function App() {
 
       if (result.status === "fulfilled") {
         collected = collected.concat(result.value);
-        statuses[name] = `Connected · ${result.value.length} offers received`;
+        const productCount = result.value.filter(isProductRole).length;
+statuses[name] =
+  `Connected · ${result.value.length} offers received · ${productCount} Product roles`;
       } else {
         statuses[name] = "Unavailable: " +
           (result.reason?.message || "Unknown error");

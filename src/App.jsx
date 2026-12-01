@@ -36,6 +36,23 @@ const asia = [
   "saudi arabia", "qatar", "israel", "turkey"
 ];
 
+// Sources asiatiques identifiées pour intégration ultérieure.
+// Elles restent désactivées tant qu'un flux de données autorisé et fonctionnel n'est pas disponible.
+const plannedSources = [
+  "Foundit",
+  "SEEK / JobStreet / JobsDB",
+  "MyCareersFuture",
+  "Doda / Rikunabi",
+  "MHLW Hello Work",
+  "JobKorea",
+  "Saramin",
+  "Naukri",
+  "VietnamWorks / TopCV",
+  "104 Job Bank / CakeResume",
+  "Glints / Kalibrr",
+  "Liepin / BOSS Zhipin"
+];
+
 // Convertit les dates ISO, timestamps en secondes ou millisecondes.
 function parseJobDate(value) {
   if (value === null || value === undefined || value === "") return "";
@@ -86,17 +103,13 @@ function isProductRole(job) {
   return rolePattern.test(job.title);
 }
 
-// Recherche uniquement dans le titre pour éviter les faux résultats.
+// Tous les mots saisis doivent être présents dans le titre ou la description.
 function matchesKeywords(job, query) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
 
-  const title = job.title
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-
-  return words.every(word => title.includes(word));
+  const content = `${job.title} ${job.description}`.toLowerCase();
+  return words.every(word => content.includes(word));
 }
 
 function matchesSeniority(job, level) {
@@ -290,9 +303,7 @@ export default function App() {
 
       if (result.status === "fulfilled") {
         collected = collected.concat(result.value);
-        const productCount = result.value.filter(isProductRole).length;
-statuses[name] =
-  `Connected · ${result.value.length} offers received · ${productCount} Product roles`;
+        statuses[name] = `Connected · ${result.value.length} offers received`;
       } else {
         statuses[name] = "Unavailable: " +
           (result.reason?.message || "Unknown error");
@@ -374,6 +385,13 @@ statuses[name] =
             <span>{name}</span>
             <input type="checkbox" checked={on}
               onChange={e => setSources(s => ({ ...s, [name]: e.target.checked }))}/>
+          </label>
+        ))}
+        {plannedSources.map(name => (
+          <label className="source" key={name} title="Not connected: a permitted, working data feed is still required">
+            <span className="dot"></span>
+            <span>{name} <small style={{opacity:0.6, marginLeft:4}}>Planned</small></span>
+            <input type="checkbox" disabled aria-label={name + " not connected yet"}/>
           </label>
         ))}
 
